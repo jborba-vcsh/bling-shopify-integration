@@ -1,0 +1,11 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.v3'
+      - '-t'
+      - 'gcr.io/$PROJECT_ID/bling-v3-jobs'
+      - '.'
+images:
+  - 'gcr.io/$PROJECT_ID/bling-v3-jobs'

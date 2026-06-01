@@ -1,0 +1,28 @@
+# Imagem Docker para Cloud Run Jobs v3
+# Usada por: shopify_iglu_bling_v3 e shopify_ecommerce_bling_v3
+FROM python:3.11-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y gcc && rm -rf /var/lib/apt/lists/*
+
+COPY requirements_v3.txt .
+RUN pip install --no-cache-dir -r requirements_v3.txt
+
+COPY _shared_v3.py .
+COPY shopify_ecommerce_bling_v3.py .
+COPY shopify_iglu_bling_v3.py .
+COPY retry_pedidos_falhos.py .
+COPY dim_categoriaReceitasDespesas.py .
+COPY contas_pagar.py .
+
+# UTF-8 obrigatório para emojis nos logs do Cloud Logging
+ENV PYTHONUTF8=1
+ENV GCP_PROJECT_ID=""
+ENV GCP_BLING_SECRET="bling-tokens"
+ENV BLING_DATASET="bling_v3"
+
+# ENTRYPOINT = python; CMD = script padrão (iglu)
+# Para ecommerce: Cloud Run Job usa --args shopify_ecommerce_bling_v3.py
+ENTRYPOINT ["python"]
+CMD ["shopify_iglu_bling_v3.py"]

@@ -1,0 +1,25 @@
+# Dependências para shopify_ecommerce_bling_v3.py, shopify_iglu_bling_v3.py, retry_pedidos_falhos.py e dim_categoriaReceitasDespesas.py
+
+# HTTP e API
+requests==2.31.0
+flatten-json==0.1.14
+cloudscraper==1.2.71
+
+# BigQuery
+google-cloud-bigquery==3.13.0
+google-cloud-secret-manager==2.16.4
+pyarrow==14.0.2
+db-dtypes==1.2.0
+pandas-gbq==0.19.2
+
+# Dados
+pandas==2.1.4
+
+# Utilitários
+python-dotenv==1.0.0
+
+# Cloud Run (necessário apenas em produção no Cloud Run Jobs)
+# Flask e gunicorn não são necessários pois os jobs são chamados diretamente (não HTTP)
+# Descomente abaixo se o Cloud Run precisar de handler HTTP:
+# Flask==3.0.0
+# gunicorn==21.2.0

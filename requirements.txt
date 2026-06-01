@@ -1,0 +1,11 @@
+Flask==3.0.0
+gunicorn==21.2.0
+python-dotenv==1.0.0
+pandas==2.1.4
+pandas-gbq==0.19.2
+requests==2.31.0
+google-cloud-bigquery==3.13.0
+google-cloud-secret-manager==2.16.4
+flatten-json==0.1.14
+pyarrow==14.0.2
+db-dtypes==1.2.0
