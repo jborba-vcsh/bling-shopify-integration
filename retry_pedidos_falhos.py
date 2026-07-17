@@ -55,7 +55,6 @@ query GetPedido($id: ID!) {
       currentSubtotalPriceSet { shopMoney { amount } }
       currentTotalDiscountsSet { shopMoney { amount } }
       customAttributes { key value }
-      noteAttributes  { name value }
       shippingAddress {
         address1 address2 city province zip country phone firstName lastName
       }
@@ -159,10 +158,9 @@ def retry_pedido(falho: dict, mapping: pd.DataFrame, data_prevista: str,
             def _parse_kv(lista, kf='key', vf='value'):
                 return {item[kf]: item[vf] for item in lista if item.get(kf)}
             custom_attrs = _parse_kv(node.get('customAttributes', []))
-            note_attrs   = _parse_kv(node.get('noteAttributes', []), kf='name')
             mf           = {e['node']['key']: e['node']['value']
                             for e in node.get('metafields', {}).get('edges', []) if e.get('node')}
-            row = iglu_mod._linha_para_row(node, custom_attrs, note_attrs, mf)
+            row = iglu_mod._linha_para_row(node, custom_attrs, mf)
             fn_payload = iglu_mod.preparar_payload
 
         else:

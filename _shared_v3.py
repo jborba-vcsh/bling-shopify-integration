@@ -794,13 +794,28 @@ def extrair_info_cliente(row: dict) -> Optional[str]:
     if not email:
         print(f"   ⚠️  Email não disponível para {row.get('customer_name')}")
         return None
-    if not validar_cpf_cnpj(doc):
-        print(f"   ❌ CPF/CNPJ inválido para {email}: '{doc}'")
+    cpf_valido = validar_cpf_cnpj(doc)
+
+    if not cpf_valido:
+        # Sem CPF válido: tenta achar contato só por email antes de desistir
+        print(f"   ⚠️  CPF ausente/inválido para {email}: '{doc}' — buscando por email")
+        id_contato = extrair_contato_bling(email)
+        if id_contato:
+            print(f"   ✅ Contato encontrado por email (sem CPF): ID {id_contato}")
+            return id_contato
+        print(f"   ❌ CPF inválido e contato não encontrado por email: {email}")
         return None
 
     id_contato = extrair_contato_bling(email)
     if id_contato:
-        print(f"   ✅ Contato encontrado: ID {id_contato}")
+        print(f"   ✅ Contato encontrado por email: ID {id_contato}")
+        atualizar_contato_bling(id_contato, row)
+        return id_contato
+
+    # Fallback: busca por CPF (contato pode existir com email diferente/ausente)
+    id_contato = extrair_contato_bling(limpar_documento(doc))
+    if id_contato:
+        print(f"   ✅ Contato encontrado por CPF: ID {id_contato}")
         atualizar_contato_bling(id_contato, row)
         return id_contato
 

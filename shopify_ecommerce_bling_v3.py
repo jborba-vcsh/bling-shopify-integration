@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 Shopify E-commerce → Bling (v3)
 Integra pedidos da loja online (non-store, non-delivery, non-migracao_vnda, paid, não cancelados).
@@ -18,6 +18,7 @@ Para testar localmente:
 
 import os
 import json
+import re
 import time as t
 import datetime as dt
 import requests
@@ -233,8 +234,14 @@ def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
 # TRANSFORMAÇÃO — METAFIELDS E DADOS DO PEDIDO
 # ============================================
 
+_INVISIBLE_CHARS = re.compile('[%s]' % ''.join(chr(c) for c in [0xad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xfeff]))
+
 def _parse_metafields(metafields_edges: list) -> dict:
-    return {e['node']['key']: e['node']['value'] for e in metafields_edges if e.get('node')}
+    return {
+        e['node']['key']: _INVISIBLE_CHARS.sub('', e['node']['value']).strip()
+        for e in metafields_edges
+        if e.get('node') and e['node'].get('value') is not None
+    }
 
 
 def _pagamento_id(metodo: str) -> int:
@@ -383,9 +390,10 @@ def preparar_payload(row: dict, mapping: pd.DataFrame, data_prevista: str) -> di
         "dataSaida":    data_saida_str,
         "dataPrevista": data_prev_final,
         "contato": {
-            "id":              int(contato_id),
-            "tipoPessoa":      "F",
-            "numeroDocumento": limpar_documento(row.get('customer_document', '')),
+            "id":        int(contato_id),
+            "tipoPessoa": "F",
+            **( {"numeroDocumento": limpar_documento(row['customer_document'])}
+                if validar_cpf_cnpj(row.get('customer_document', '')) else {} ),
         },
         "loja":     {"id": int(LOJA_ID)},
         "observacoes":         "Pedido gerado via integração Vinci entre Shopify x Bling.",
