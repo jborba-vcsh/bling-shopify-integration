@@ -144,15 +144,19 @@ foreach ($job in $jobs) {
 }
 
 # ====================================
-# CLOUD SCHEDULER  (a cada 20 min) - Jobs Shopify
+# CLOUD SCHEDULER  - Jobs Shopify
+#   Semana  (seg-sex): a cada 40 min   */40 * * * 1-5
+#   FDS (sab-dom):     a cada 3 horas  0 */3 * * 0,6
 # ====================================
-Write-Host "`n[6/6] Configurando Cloud Scheduler (a cada 20 min)..." -ForegroundColor Cyan
+Write-Host "`n[6/6] Configurando Cloud Scheduler (seg-sex 40min / fds 3h)..." -ForegroundColor Cyan
 
 # Service account para o Scheduler invocar o Job
 $SCHEDULER_SA = "bling-scheduler@$PROJECT_ID.iam.gserviceaccount.com"
 
 # Criar SA se nao existir
-$saExists = gcloud iam service-accounts describe $SCHEDULER_SA --project=$PROJECT_ID 2>$null
+$ErrorActionPreference = "SilentlyContinue"
+gcloud iam service-accounts describe $SCHEDULER_SA --project=$PROJECT_ID 2>$null | Out-Null
+$ErrorActionPreference = "Stop"
 if ($LASTEXITCODE -ne 0) {
     gcloud iam service-accounts create "bling-scheduler" `
         --display-name "Bling Scheduler" `
@@ -167,42 +171,58 @@ gcloud projects add-iam-policy-binding $PROJECT_ID `
     --member="serviceAccount:$SCHEDULER_SA" `
     --role="roles/run.invoker" | Out-Null
 
+$CRON_WEEK    = "*/40 * * * 1-5"
+$CRON_WEEKEND = "0 */3 * * 0,6"
+$TZ           = "America/Sao_Paulo"
+
 foreach ($job in $jobs) {
     $jobName = $job.name
-    $schedulerName = "sched-$jobName"
-    $jobUri = "https://$REGION-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/$PROJECT_ID/jobs/${jobName}:run"
+    $jobUri  = "https://$REGION-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/$PROJECT_ID/jobs/${jobName}:run"
 
+    # --- Scheduler de semana ---
+    $schedWeek = "sched-$jobName"
     $ErrorActionPreference = "SilentlyContinue"
-    gcloud scheduler jobs describe $schedulerName --location=$REGION --project=$PROJECT_ID 2>$null | Out-Null
-    $schedExists = ($LASTEXITCODE -eq 0)
+    gcloud scheduler jobs describe $schedWeek --location=$REGION --project=$PROJECT_ID 2>$null | Out-Null
+    $weekExists = ($LASTEXITCODE -eq 0)
     $ErrorActionPreference = "Stop"
 
-    Write-Host "  Scheduler: $schedulerName" -ForegroundColor White
-
-    if ($schedExists) {
-        # Update
-        gcloud scheduler jobs update http $schedulerName `
-            --schedule="*/20 * * * *" `
-            --uri=$jobUri `
-            --http-method=POST `
-            --oauth-service-account-email=$SCHEDULER_SA `
-            --location=$REGION `
-            --project=$PROJECT_ID
+    $weekAction = if ($weekExists) { "update" } else { "create" }
+    Write-Host "  $weekAction scheduler: $schedWeek  ($CRON_WEEK)" -ForegroundColor White
+    & gcloud scheduler jobs $weekAction http $schedWeek `
+        --schedule=$CRON_WEEK `
+        --time-zone=$TZ `
+        --uri=$jobUri `
+        --http-method=POST `
+        --oauth-service-account-email=$SCHEDULER_SA `
+        --location=$REGION `
+        --project=$PROJECT_ID
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  AVISO: Falha ao $weekAction '$schedWeek'" -ForegroundColor Yellow
     } else {
-        # Create
-        gcloud scheduler jobs create http $schedulerName `
-            --schedule="*/20 * * * *" `
-            --uri=$jobUri `
-            --http-method=POST `
-            --oauth-service-account-email=$SCHEDULER_SA `
-            --location=$REGION `
-            --project=$PROJECT_ID
+        Write-Host "  ${schedWeek}: OK" -ForegroundColor Green
     }
 
+    # --- Scheduler de fim de semana ---
+    $schedFds = "sched-$jobName-weekend"
+    $ErrorActionPreference = "SilentlyContinue"
+    gcloud scheduler jobs describe $schedFds --location=$REGION --project=$PROJECT_ID 2>$null | Out-Null
+    $fdsExists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = "Stop"
+
+    $fdsAction = if ($fdsExists) { "update" } else { "create" }
+    Write-Host "  $fdsAction scheduler: $schedFds  ($CRON_WEEKEND)" -ForegroundColor White
+    & gcloud scheduler jobs $fdsAction http $schedFds `
+        --schedule=$CRON_WEEKEND `
+        --time-zone=$TZ `
+        --uri=$jobUri `
+        --http-method=POST `
+        --oauth-service-account-email=$SCHEDULER_SA `
+        --location=$REGION `
+        --project=$PROJECT_ID
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "  AVISO: Falha ao configurar scheduler '$schedulerName' (pode criar manualmente)" -ForegroundColor Yellow
+        Write-Host "  AVISO: Falha ao $fdsAction '$schedFds'" -ForegroundColor Yellow
     } else {
-        Write-Host "  Scheduler '$schedulerName': OK (*/20 * * * *)" -ForegroundColor Green
+        Write-Host "  ${schedFds}: OK" -ForegroundColor Green
     }
 }
 
@@ -357,8 +377,8 @@ Write-Host "  DEPLOY CONCLUIDO" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "  Imagem  : $IMAGE_URI"
 Write-Host "  Jobs    :"
-Write-Host "    bling-iglu-v3           -> python shopify_iglu_bling_v3.py        (*/20 * * * *)"
-Write-Host "    bling-ecommerce-v3      -> python shopify_ecommerce_bling_v3.py   (*/20 * * * *)"
+Write-Host "    bling-iglu-v3           -> python shopify_iglu_bling_v3.py        (seg-sex 40min / fds 3h)"
+Write-Host "    bling-ecommerce-v3      -> python shopify_ecommerce_bling_v3.py   (seg-sex 40min / fds 3h)"
 Write-Host "    bling-dim-categorias-v3 -> python dim_categoriaReceitasDespesas.py (0 5 * * * BRT)"
 Write-Host "    bling-contas-pagar-v3   -> python contas_pagar.py                 (0 22 * * 0,2,4 BRT)"
 Write-Host ""
