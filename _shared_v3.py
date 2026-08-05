@@ -874,7 +874,7 @@ def transform_and_validate_items(items_list: list, mapping: pd.DataFrame) -> Opt
         if transformed:
             resultado.append(transformed)
         else:
-            nao_mapeados.append(item.get('sku', 'UNKNOWN'))
+            nao_mapeados.append(item.get('sku') or 'SEM_SKU')
     if nao_mapeados:
         print(f"   ⚠️  SKUs não mapeados: {', '.join(nao_mapeados)}")
         return None

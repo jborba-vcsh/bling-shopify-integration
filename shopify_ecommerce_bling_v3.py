@@ -103,6 +103,7 @@ query RetryNodes($ids: [ID!]!) {
           node {
             quantity
             sku
+            variant { sku }
             originalUnitPriceSet { shopMoney { amount } }
           }
         }
@@ -168,6 +169,7 @@ query GetPedidos($cursor: String, $queryFilter: String!) {
             node {
               quantity
               sku
+              variant { sku }
               originalUnitPriceSet { shopMoney { amount } }
             }
           }
@@ -326,7 +328,10 @@ def _linha_para_row(node: dict, mf: dict) -> dict:
         'shipping_lines':      shipping_lines,
         'line_items':          [
             {
-                'sku':                e['node'].get('sku'),
+                # sku: usa o do line item; se nulo, fallback para variant.sku
+                # (ocorre quando SKU foi cadastrado na variante após a venda)
+                'sku':                (e['node'].get('sku')
+                                       or (e['node'].get('variant') or {}).get('sku')),
                 'quantity':           e['node'].get('quantity'),
                 'original_unit_price':float(e['node'].get('originalUnitPriceSet', {}).get('shopMoney', {}).get('amount', 0) or 0),
             }

@@ -66,6 +66,7 @@ query GetPedido($id: ID!) {
           node {
             quantity
             sku
+            variant { sku }
             originalUnitPriceSet { shopMoney { amount } }
           }
         }
