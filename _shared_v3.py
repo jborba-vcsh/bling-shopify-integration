@@ -763,7 +763,7 @@ def criar_contato_bling(name, email, document, rua, numero, complemento,
             elif r.status_code == 401:
                 _renovar_bling_token()
             else:
-                print(f"   ❌ Criar contato: HTTP {r.status_code} | {r.text[:150]}")
+                print(f"   ❌ Criar contato: HTTP {r.status_code} | {r.text[:400]}")
                 return None
         except Exception as e:
             print(f"   ❌ Criar contato: {e}")
@@ -812,12 +812,28 @@ def extrair_info_cliente(row: dict) -> Optional[str]:
         atualizar_contato_bling(id_contato, row)
         return id_contato
 
-    # Fallback: busca por CPF (contato pode existir com email diferente/ausente)
-    id_contato = extrair_contato_bling(limpar_documento(doc))
+    # Fallback: busca por CPF sem formatação
+    doc_clean = limpar_documento(doc)
+    id_contato = extrair_contato_bling(doc_clean)
     if id_contato:
-        print(f"   ✅ Contato encontrado por CPF: ID {id_contato}")
+        print(f"   ✅ Contato encontrado por CPF (sem fmt): ID {id_contato}")
         atualizar_contato_bling(id_contato, row)
         return id_contato
+
+    # Fallback: busca por CPF com formatação (Bling pode guardar formatado)
+    if len(doc_clean) == 11:
+        doc_fmt = f"{doc_clean[:3]}.{doc_clean[3:6]}.{doc_clean[6:9]}-{doc_clean[9:]}"
+    elif len(doc_clean) == 14:
+        doc_fmt = f"{doc_clean[:2]}.{doc_clean[2:5]}.{doc_clean[5:8]}/{doc_clean[8:12]}-{doc_clean[12:]}"
+    else:
+        doc_fmt = None
+
+    if doc_fmt:
+        id_contato = extrair_contato_bling(doc_fmt)
+        if id_contato:
+            print(f"   ✅ Contato encontrado por CPF (formatado): ID {id_contato}")
+            atualizar_contato_bling(id_contato, row)
+            return id_contato
 
     print(f"   🆕 Criando contato para {email}...")
     id_novo = criar_contato_bling(

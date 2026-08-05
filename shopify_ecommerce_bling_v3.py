@@ -370,7 +370,10 @@ def preparar_payload(row: dict, mapping: pd.DataFrame, data_prevista: str) -> di
     forma_pg_raw  = row.get('payment_method', '')
     forma_pg_id   = _pagamento_id(forma_pg_raw)
     n_parcelas    = int(row.get('payment_installments') or 1)
-    parcelas_list = montar_parcelas(row['subtotal'], forma_pg_raw, forma_pg_id, n_parcelas)
+    # Bling valida: sum(parcelas) == sum(itens) - desconto + frete
+    # => parcelas devem incluir o frete pago pelo cliente
+    total_para_parcelas = row['subtotal'] + row.get('shipping_price', 0)
+    parcelas_list = montar_parcelas(total_para_parcelas, forma_pg_raw, forma_pg_id, n_parcelas)
 
     # — Frete —
     transportadora_id, carrier_servico = _carrier_contato_id(row['shipping_lines'], mf)
