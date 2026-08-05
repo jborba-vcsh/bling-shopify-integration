@@ -214,7 +214,8 @@ def normalizar_telefone(telefone) -> Optional[str]:
     return digitos
 
 
-def buscar_cidade_por_cep(cep) -> Optional[str]:
+def _buscar_viacep(cep) -> Optional[dict]:
+    """Retorna dict ViaCEP com localidade e uf, ou None se falhar."""
     if not cep:
         return None
     try:
@@ -225,10 +226,20 @@ def buscar_cidade_por_cep(cep) -> Optional[str]:
         if r.status_code == 200:
             dados = r.json()
             if not dados.get('erro'):
-                return dados.get('localidade')
+                return dados
     except Exception as e:
         print(f"   ⚠️  ViaCEP {cep}: {e}")
     return None
+
+
+def buscar_cidade_por_cep(cep) -> Optional[str]:
+    dados = _buscar_viacep(cep)
+    return dados.get('localidade') if dados else None
+
+
+def buscar_uf_por_cep(cep) -> Optional[str]:
+    dados = _buscar_viacep(cep)
+    return dados.get('uf') if dados else None
 
 
 def normalizar_cidade(cidade, cep=None) -> Optional[str]:
@@ -735,8 +746,12 @@ def criar_contato_bling(name, email, document, rua, numero, complemento,
     doc = limpar_documento(document)
     tel = normalizar_telefone(telefone)
     cidade_norm = normalizar_cidade(cidade, cep)
+    # Corrige UF via CEP (evita rejeição do Bling quando cliente digita estado errado)
+    uf_corrigido = buscar_uf_por_cep(cep) or uf
+    if uf_corrigido != uf:
+        print(f"   ℹ️  UF corrigida via CEP: '{uf}' → '{uf_corrigido}' (CEP {cep})")
     row_fake = {'customer_rua': rua, 'customer_numero': numero, 'customer_complemento': complemento,
-                'customer_bairro': bairro, 'customer_cep': cep, 'customer_uf': uf}
+                'customer_bairro': bairro, 'customer_cep': cep, 'customer_uf': uf_corrigido}
     payload = {
         'nome':            name,
         'situacao':        'A',
