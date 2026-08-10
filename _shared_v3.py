@@ -738,51 +738,90 @@ def atualizar_contato_bling(id_contato: str, row: dict) -> bool:
     return False
 
 
-def criar_contato_bling(name, email, document, rua, numero, complemento,
-                        bairro, cidade, uf, cep, telefone='') -> Optional[str]:
-    if not validar_cpf_cnpj(document):
-        print(f"   ❌ CPF/CNPJ inválido: {document}")
-        return None
-    doc = limpar_documento(document)
-    tel = normalizar_telefone(telefone)
-    cidade_norm = normalizar_cidade(cidade, cep)
-    # Corrige UF via CEP (evita rejeição do Bling quando cliente digita estado errado)
-    uf_corrigido = buscar_uf_por_cep(cep) or uf
-    if uf_corrigido != uf:
-        print(f"   ℹ️  UF corrigida via CEP: '{uf}' → '{uf_corrigido}' (CEP {cep})")
-    row_fake = {'customer_rua': rua, 'customer_numero': numero, 'customer_complemento': complemento,
-                'customer_bairro': bairro, 'customer_cep': cep, 'customer_uf': uf_corrigido}
-    payload = {
-        'nome':            name,
-        'situacao':        'A',
-        'tipo':            'F' if len(doc) <= 11 else 'J',
-        'numeroDocumento': doc,
-        'email':           email,
-        'emailNotaFiscal': email,
-        'endereco': {
-            'geral':    _endereco_payload(row_fake, cidade_norm),
-            'cobranca': _endereco_payload(row_fake, cidade_norm),
-        },
-        'tiposContato': {'id': 286535045},
-    }
-    if tel:
-        payload['telefone'] = tel
+def _post_contato_bling(payload: dict) -> Optional[str]:
+    """Envia POST /contatos ao Bling. Retorna (contato_id, r) para que o chamador
+    possa inspecionar o erro e decidir sobre retry com dados alternativos."""
     for tentativa in range(BLING_MAX_RETRIES):
         try:
-            r = requests.post(f'{BASE_URL_BLING}/contatos', headers=bling_headers(), json=payload, timeout=15)
+            r = requests.post(f'{BASE_URL_BLING}/contatos', headers=bling_headers(),
+                              json=payload, timeout=15)
             if r.status_code in (200, 201, 204):
                 contato_id = r.json().get('data', {}).get('id')
-                return str(contato_id) if contato_id else None
+                return str(contato_id) if contato_id else None, None
             elif r.status_code == 429:
                 t.sleep(min(BLING_BASE_DELAY * (2 ** tentativa), BLING_MAX_DELAY))
             elif r.status_code == 401:
                 _renovar_bling_token()
             else:
-                print(f"   ❌ Criar contato: HTTP {r.status_code} | {r.text[:400]}")
-                return None
+                return None, r   # erro não-retriável — retorna resposta para diagnóstico
         except Exception as e:
             print(f"   ❌ Criar contato: {e}")
-            return None
+            return None, None
+    return None, None
+
+
+def criar_contato_bling(name, email, document, rua, numero, complemento,
+                        bairro, cidade, uf, cep, telefone='') -> Optional[str]:
+    """
+    Cria contato no Bling. CPF/CNPJ é opcional: se ausente/inválido, cria sem
+    numeroDocumento (contato sem CPF é aceito pelo Bling).
+
+    Estratégia de UF:
+      1. Tenta com os dados originais (city + uf fornecidos)
+      2. Se Bling retornar erro de validação de cidade, faz retry com
+         UF corrigida via CEP (ViaCEP) — cobre caso de cliente que digitou
+         o estado errado mas tem CEP correto.
+    """
+    tel        = normalizar_telefone(telefone)
+    cidade_norm = normalizar_cidade(cidade, cep)
+    doc_valido = validar_cpf_cnpj(document)
+    doc        = limpar_documento(document) if doc_valido else None
+
+    def _montar_payload(uf_usar, cidade_usar):
+        row_fake = {'customer_rua': rua, 'customer_numero': numero,
+                    'customer_complemento': complemento, 'customer_bairro': bairro,
+                    'customer_cep': cep, 'customer_uf': uf_usar}
+        p = {
+            'nome':            name,
+            'situacao':        'A',
+            'tipo':            'F' if (not doc or len(doc) <= 11) else 'J',
+            'email':           email,
+            'emailNotaFiscal': email,
+            'endereco': {
+                'geral':    _endereco_payload(row_fake, cidade_usar),
+                'cobranca': _endereco_payload(row_fake, cidade_usar),
+            },
+            'tiposContato': {'id': 286535045},
+        }
+        if doc:
+            p['numeroDocumento'] = doc
+        if tel:
+            p['telefone'] = tel
+        return p
+
+    # Tentativa 1: dados originais
+    cid, resp = _post_contato_bling(_montar_payload(uf, cidade_norm))
+    if cid:
+        return cid
+
+    # Tentativa 2: se erro de cidade, corrige UF via CEP e tenta de novo
+    _CIDADE_ERR = '"element":"cidade"'
+    if resp is not None and resp.status_code == 400 and _CIDADE_ERR in resp.text:
+        uf_cep    = buscar_uf_por_cep(cep)
+        cidade_cep = buscar_cidade_por_cep(cep)
+        if uf_cep and uf_cep != uf:
+            print(f"   ℹ️  Retry com UF via CEP: '{uf}' → '{uf_cep}' (CEP {cep})")
+            cid2, resp2 = _post_contato_bling(
+                _montar_payload(uf_cep, cidade_cep or cidade_norm))
+            if cid2:
+                return cid2
+            if resp2:
+                print(f"   ❌ Criar contato (retry UF): HTTP {resp2.status_code} | {resp2.text[:400]}")
+        else:
+            print(f"   ❌ Criar contato: HTTP {resp.status_code} | {resp.text[:400]}")
+    elif resp is not None:
+        print(f"   ❌ Criar contato: HTTP {resp.status_code} | {resp.text[:400]}")
+
     return None
 
 
@@ -812,14 +851,26 @@ def extrair_info_cliente(row: dict) -> Optional[str]:
     cpf_valido = validar_cpf_cnpj(doc)
 
     if not cpf_valido:
-        # Sem CPF válido: tenta achar contato só por email antes de desistir
+        # Sem CPF válido: tenta achar contato por email
         print(f"   ⚠️  CPF ausente/inválido para {email}: '{doc}' — buscando por email")
         id_contato = extrair_contato_bling(email)
         if id_contato:
             print(f"   ✅ Contato encontrado por email (sem CPF): ID {id_contato}")
             return id_contato
-        print(f"   ❌ CPF inválido e contato não encontrado por email: {email}")
-        return None
+        # Último recurso: cria contato sem CPF (Bling aceita; NF não emitida)
+        print(f"   🆕 Criando contato sem CPF para {email}...")
+        id_novo = criar_contato_bling(
+            row.get('customer_name', ''), email, '',   # doc vazio → sem numeroDocumento
+            row.get('customer_rua', ''), row.get('customer_numero', ''),
+            row.get('customer_complemento', ''), row.get('customer_bairro', ''),
+            row.get('customer_cidade', ''), row.get('customer_uf', ''),
+            row.get('customer_cep', ''), row.get('customer_telefone', ''),
+        )
+        if id_novo:
+            print(f"   ✅ Contato criado (sem CPF): ID {id_novo}")
+        else:
+            print(f"   ❌ Falha ao criar contato sem CPF para {email}")
+        return id_novo
 
     id_contato = extrair_contato_bling(email)
     if id_contato:
