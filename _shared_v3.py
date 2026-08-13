@@ -804,19 +804,22 @@ def criar_contato_bling(name, email, document, rua, numero, complemento,
     if cid:
         return cid
 
-    # Tentativa 2: se erro de cidade, corrige UF via CEP e tenta de novo
+    # Tentativa 2: se erro de cidade, corrige via CEP e tenta de novo
     _CIDADE_ERR = '"element":"cidade"'
     if resp is not None and resp.status_code == 400 and _CIDADE_ERR in resp.text:
-        uf_cep    = buscar_uf_por_cep(cep)
+        uf_cep     = buscar_uf_por_cep(cep)
         cidade_cep = buscar_cidade_por_cep(cep)
-        if uf_cep and uf_cep != uf:
-            print(f"   ℹ️  Retry com UF via CEP: '{uf}' → '{uf_cep}' (CEP {cep})")
+        # Retry sempre que CEP retornar dados diferentes (UF OU cidade mudou)
+        uf_mudou     = uf_cep and uf_cep != uf
+        cidade_mudou = cidade_cep and cidade_cep.strip().lower() != cidade_norm.strip().lower()
+        if uf_mudou or cidade_mudou:
+            print(f"   ℹ️  Retry com dados via CEP: '{uf}'/'{cidade_norm}' → '{uf_cep}'/'{cidade_cep}' (CEP {cep})")
             cid2, resp2 = _post_contato_bling(
-                _montar_payload(uf_cep, cidade_cep or cidade_norm))
+                _montar_payload(uf_cep or uf, cidade_cep or cidade_norm))
             if cid2:
                 return cid2
             if resp2:
-                print(f"   ❌ Criar contato (retry UF): HTTP {resp2.status_code} | {resp2.text[:400]}")
+                print(f"   ❌ Criar contato (retry CEP): HTTP {resp2.status_code} | {resp2.text[:400]}")
         else:
             print(f"   ❌ Criar contato: HTTP {resp.status_code} | {resp.text[:400]}")
     elif resp is not None:
