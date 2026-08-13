@@ -442,6 +442,33 @@ def resolve_falho(numero_loja: str, loja_id: str, resolucao: str = ''):
         print(f"   ⚠️  Erro ao resolver falho BQ: {e}")
 
 
+def carregar_integrados_bq(loja_id: str, script_origem: str) -> Optional[set]:
+    """
+    Carrega todos os numero_loja já integrados em memória (1 query BQ por run).
+    Substitui as N queries individuais de check_bq_integrado durante o loop.
+
+    Retorna set de numero_loja strings, ou None em caso de erro (fallback para BQ por pedido).
+    """
+    bq = get_bq_client()
+    query = f"""
+    SELECT numero_loja
+    FROM {BQ_TABLE_INTEGRADOS}
+    WHERE loja_id = @loja_id AND script_origem = @script_origem
+    """
+    job_config = bigquery.QueryJobConfig(query_parameters=[
+        bigquery.ScalarQueryParameter("loja_id",       "STRING", loja_id),
+        bigquery.ScalarQueryParameter("script_origem", "STRING", script_origem),
+    ])
+    try:
+        rows = list(bq.query(query, job_config=job_config).result())
+        resultado = {r.numero_loja for r in rows}
+        print(f"   📋 {len(resultado)} pedidos integrados carregados em memória")
+        return resultado
+    except Exception as e:
+        print(f"⚠️  Erro ao carregar integrados BQ: {e} — fallback para check por pedido")
+        return None
+
+
 def get_pedidos_falhos(script_origem: Optional[str] = None) -> list:
     """Retorna lista de pedidos PENDENTES em pedidos_falhos."""
     bq = get_bq_client()
@@ -971,7 +998,8 @@ def transform_and_validate_items(items_list: list, mapping: pd.DataFrame) -> Opt
 # ============================================
 
 def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
-                     script_origem: str, fn_preparar_payload) -> str:
+                     script_origem: str, fn_preparar_payload,
+                     integrados_set: Optional[set] = None) -> str:
     """
     Processa um único pedido através do pipeline completo de integração.
 
@@ -981,6 +1009,8 @@ def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
         data_prevista:     data prevista de entrega fallback
         script_origem:     'ecommerce' ou 'iglu'
         fn_preparar_payload: função que monta o payload Bling para este script
+        integrados_set:    set de numero_loja já integrados (carregado em memória
+                           via carregar_integrados_bq). Se None, faz query BQ por pedido.
 
     Returns:
         'ja_integrado_bq', 'ja_no_bling', 'criado', 'duplicata_confirmada',
@@ -996,8 +1026,13 @@ def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
 
     print(f"\n--- {numero_loja} | {shopify_name} | {email} ---")
 
-    # ─── CAMADA 1: BigQuery ─────────────────────────────────────────────────
-    if check_bq_integrado(numero_loja, loja_id):
+    # ─── CAMADA 1: deduplicação ──────────────────────────────────────────────
+    # In-memory quando set disponível (1 query BQ por run), fallback por pedido
+    if integrados_set is not None:
+        if numero_loja in integrados_set:
+            print(f"   ✅ Já integrado (mem) → pulando")
+            return 'ja_integrado_bq'
+    elif check_bq_integrado(numero_loja, loja_id):
         print(f"   ✅ Já integrado (BQ) → pulando")
         return 'ja_integrado_bq'
 
@@ -1007,6 +1042,8 @@ def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
     if bling_id:
         print(f"   ✅ Já existe no Bling (ID: {bling_id}) → registrando no BQ")
         register_integrado(numero_loja, bling_id, shopify_name, loja_id, script_origem, email)
+        if integrados_set is not None:
+            integrados_set.add(numero_loja)
         resolve_falho(numero_loja, loja_id, f'Encontrado no Bling ID {bling_id}')
         t.sleep(BLING_REQUEST_DELAY)
         return 'ja_no_bling'
@@ -1033,6 +1070,8 @@ def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
 
     if bling_id:
         register_integrado(numero_loja, bling_id, shopify_name, loja_id, script_origem, email)
+        if integrados_set is not None:
+            integrados_set.add(numero_loja)
         resolve_falho(numero_loja, loja_id, f'Criado no Bling ID {bling_id}')
         print(f"   ✅ Criado no Bling (ID: {bling_id})")
         return 'criado'
@@ -1043,6 +1082,8 @@ def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
         bling_id_conf = check_bling_narrow(numero_loja, loja_id, data_pedido)
         if bling_id_conf:
             register_integrado(numero_loja, bling_id_conf, shopify_name, loja_id, script_origem, email)
+            if integrados_set is not None:
+                integrados_set.add(numero_loja)
             resolve_falho(numero_loja, loja_id, f'Duplicata confirmada Bling ID {bling_id_conf}')
             print(f"   ✅ Duplicata confirmada e registrada (Bling ID: {bling_id_conf})")
             return 'duplicata_confirmada'

@@ -34,7 +34,7 @@ from _shared_v3 import (
     # credenciais
     get_bling_token, set_bling_token, get_shopify_credentials, init_discord,
     # bq
-    check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos,
+    carregar_integrados_bq, check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos,
     # bling
     check_bling_narrow, create_pedido_bling,
     # contatos
@@ -187,48 +187,80 @@ query GetPedidos($cursor: String, $queryFilter: String!) {
 """
 
 
-def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
-    """Extrai pedidos da Shopify dos últimos `dias` dias."""
-    data_inicio = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=dias)).strftime('%Y-%m-%dT%H:%M:%S')
-    query_filter = f'{SHOPIFY_FILTER} AND created_at:>={data_inicio}'
-
+def _extrair_pagina_shopify(token: str, url: str, query_filter: str, label: str = '') -> list:
+    """Extrai todas as páginas de pedidos para um dado filtro Shopify."""
     pedidos = []
     cursor  = None
     pagina  = 0
-
     while True:
         pagina += 1
         payload = {'query': SHOPIFY_QUERY, 'variables': {'cursor': cursor, 'queryFilter': query_filter}}
         headers = {'X-Shopify-Access-Token': token, 'Content-Type': 'application/json'}
-
         try:
             r = requests.post(url, json=payload, headers=headers, timeout=60)
         except Exception as e:
-            print(f"❌ Shopify conexão (página {pagina}): {e}")
+            print(f"❌ Shopify conexão {label} (pág {pagina}): {e}")
             break
-
         if r.status_code != 200:
-            print(f"❌ Shopify HTTP {r.status_code} (página {pagina})")
+            print(f"❌ Shopify HTTP {r.status_code} {label} (pág {pagina})")
             break
-
         body = r.json()
         erros = body.get('errors', [])
         if erros:
-            print(f"❌ Shopify GraphQL errors: {erros}")
+            print(f"❌ Shopify GraphQL errors {label}: {erros}")
             break
-
         orders_data = body.get('data', {}).get('orders', {})
         edges = orders_data.get('edges', [])
         pedidos.extend(edges)
-        print(f"   Página {pagina}: {len(edges)} pedidos | total: {len(pedidos)}")
-
+        print(f"   {label} pág {pagina}: {len(edges)} pedidos | total: {len(pedidos)}")
         page_info = orders_data.get('pageInfo', {})
         if not page_info.get('hasNextPage'):
             break
         cursor = page_info.get('endCursor')
         t.sleep(0.5)
+    return pedidos
 
-    print(f"✅ Shopify: {len(pedidos)} pedidos extraídos ({dias} dias)")
+
+def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
+    """
+    Extrai pedidos da Shopify combinando duas consultas para cobrir pagamentos tardios:
+      1. created_at nos últimos `dias` dias  (fluxo normal)
+      2. updated_at nos últimos `dias` dias  (pedidos mais antigos que só ficaram 'paid'
+         recentemente — ex: boleto, PIX tardio, pagamento manual confirmado depois)
+    A deduplicação por Shopify order ID garante que cada pedido seja processado uma vez.
+    O check de duplicata no loop (camada 1 in-memory + camada 2 Bling) protege contra
+    qualquer edge case de sobreposição.
+    """
+    data_inicio = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=dias)).strftime('%Y-%m-%dT%H:%M:%S')
+
+    # Consulta 1: criados recentemente
+    edges_criados = _extrair_pagina_shopify(
+        token, url,
+        f'{SHOPIFY_FILTER} AND created_at:>={data_inicio}',
+        label='[created_at]'
+    )
+
+    # Consulta 2: atualizados recentemente (captura pedidos que ficaram 'paid' depois da janela)
+    edges_atualizados = _extrair_pagina_shopify(
+        token, url,
+        f'{SHOPIFY_FILTER} AND updated_at:>={data_inicio}',
+        label='[updated_at]'
+    )
+
+    # Mescla deduplicando por Shopify order ID
+    ids_vistos: set = set()
+    pedidos: list = []
+    for edge in edges_criados + edges_atualizados:
+        oid = edge.get('node', {}).get('id', '')
+        if oid and oid not in ids_vistos:
+            ids_vistos.add(oid)
+            pedidos.append(edge)
+
+    novos_via_updated = len(pedidos) - len(edges_criados)
+    if novos_via_updated > 0:
+        print(f"   ℹ️  +{novos_via_updated} pedido(s) exclusivos via updated_at (pagamento tardio)")
+
+    print(f"✅ Shopify: {len(pedidos)} pedidos únicos ({dias}d, 2 consultas)")
     return pedidos
 
 
@@ -472,13 +504,18 @@ def main(request):
         'falho_duplicata_nao_confirmada': 0,
     }
 
+    # Carrega todos os pedidos já integrados em memória (1 query BQ, substitui N individuais)
+    print("\n📋 Carregando pedidos integrados em memória...")
+    integrados_set = carregar_integrados_bq(LOJA_ID, SCRIPT_ORIGEM)
+
     print(f"\n🔄 Processando {len(edges)} pedidos...")
     for i, edge in enumerate(edges, 1):
         node = edge.get('node', {})
         mf   = _parse_metafields(node.get('metafields', {}).get('edges', []))
         row  = _linha_para_row(node, mf)
 
-        resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload)
+        resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload,
+                                     integrados_set=integrados_set)
         if resultado in contadores:
             contadores[resultado] += 1
         else:
@@ -501,7 +538,8 @@ def main(request):
             for node in nodes_retry:
                 mf  = _parse_metafields(node.get('metafields', {}).get('edges', []))
                 row = _linha_para_row(node, mf)
-                resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload)
+                resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload,
+                                             integrados_set=integrados_set)
                 contadores[resultado] = contadores.get(resultado, 0) + 1
 
     resumir_e_notificar(contadores, len(edges), DIAS_BUSCA, SCRIPT_TAG)

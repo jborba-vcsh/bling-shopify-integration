@@ -30,7 +30,7 @@ from _shared_v3 import (
     CORREIOS_PAC_CONTATO_ID, CORREIOS_SEDEX_CONTATO_ID,
     GOL_CONTATO_ID, AZUL_CONTATO_ID, JADLOG_CONTATO_ID,
     get_bling_token, set_bling_token, get_shopify_credentials, init_discord,
-    check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos,
+    carregar_integrados_bq, check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos,
     check_bling_narrow, create_pedido_bling,
     extrair_info_cliente, normalizar_telefone, normalizar_cidade, limpar_documento, validar_cpf_cnpj,
     carregar_mapping_produtos, transform_and_validate_items,
@@ -487,6 +487,10 @@ def main(request):
         'iglu_id_ausente':            0,
     }
 
+    # Carrega todos os pedidos já integrados em memória (1 query BQ, substitui N individuais)
+    print("\n📋 Carregando pedidos integrados em memória...")
+    integrados_set = carregar_integrados_bq(LOJA_ID, SCRIPT_ORIGEM)
+
     print(f"\n🔄 Processando {len(edges)} pedidos iGlu...")
     for i, edge in enumerate(edges, 1):
         node         = edge.get('node', {})
@@ -501,7 +505,8 @@ def main(request):
             contadores['iglu_id_ausente'] += 1
             continue
 
-        resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload)
+        resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload,
+                                     integrados_set=integrados_set)
         contadores[resultado] = contadores.get(resultado, 0) + 1
 
         if i % 50 == 0:
@@ -528,7 +533,8 @@ def main(request):
                     print(f"   \u26a0\ufe0f  {node.get('name')}: {e}")
                     contadores['iglu_id_ausente'] = contadores.get('iglu_id_ausente', 0) + 1
                     continue
-                resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload)
+                resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload,
+                                             integrados_set=integrados_set)
                 contadores[resultado] = contadores.get(resultado, 0) + 1
 
     contadores['iglu_id_ausente_skip'] = contadores.pop('iglu_id_ausente', 0)
