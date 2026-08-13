@@ -187,8 +187,11 @@ query GetPedidos($cursor: String, $queryFilter: String!) {
 """
 
 
-def _extrair_pagina_shopify(token: str, url: str, query_filter: str) -> list:
-    """Extrai todas as páginas de pedidos para um dado filtro."""
+def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
+    """Extrai pedidos da Shopify dos últimos `dias` dias."""
+    data_inicio = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=dias)).strftime('%Y-%m-%dT%H:%M:%S')
+    query_filter = f'{SHOPIFY_FILTER} AND created_at:>={data_inicio}'
+
     pedidos = []
     cursor  = None
     pagina  = 0
@@ -225,45 +228,7 @@ def _extrair_pagina_shopify(token: str, url: str, query_filter: str) -> list:
         cursor = page_info.get('endCursor')
         t.sleep(0.5)
 
-    return pedidos
-
-
-def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
-    """
-    Extrai pedidos da Shopify.
-
-    Duas consultas são feitas e mescladas para cobrir pedidos com pagamento tardio:
-    1. created_at nos últimos `dias` dias (fluxo normal)
-    2. updated_at nos últimos `dias` dias com financial_status:paid — captura pedidos
-       criados há mais tempo que só foram confirmados como pagos recentemente
-       (ex: boleto, PIX tardio, pagamento manual confirmado dias depois).
-    """
-    data_inicio = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=dias)).strftime('%Y-%m-%dT%H:%M:%S')
-
-    # Consulta 1: pedidos criados recentemente
-    print(f"   [consulta 1/2] created_at >= {data_inicio[:10]}")
-    f_criados = f'{SHOPIFY_FILTER} AND created_at:>={data_inicio}'
-    edges_criados = _extrair_pagina_shopify(token, url, f_criados)
-
-    # Consulta 2: pedidos atualizados recentemente (captura pagamentos confirmados tardiamente)
-    print(f"   [consulta 2/2] updated_at >= {data_inicio[:10]} (pagamentos tardios)")
-    f_pagos = f'{SHOPIFY_FILTER} AND updated_at:>={data_inicio}'
-    edges_pagos = _extrair_pagina_shopify(token, url, f_pagos)
-
-    # Mescla deduplicando por order ID (a segunda consulta pode sobrepor a primeira)
-    ids_vistos = set()
-    pedidos = []
-    for edge in edges_criados + edges_pagos:
-        oid = edge.get('node', {}).get('id', '')
-        if oid and oid not in ids_vistos:
-            ids_vistos.add(oid)
-            pedidos.append(edge)
-
-    extras = len(pedidos) - len(edges_criados)
-    if extras > 0:
-        print(f"   ℹ️  +{extras} pedido(s) com pagamento tardio adicionados pela consulta 2")
-
-    print(f"✅ Shopify: {len(pedidos)} pedidos únicos ({dias} dias, 2 consultas)")
+    print(f"✅ Shopify: {len(pedidos)} pedidos extraídos ({dias} dias)")
     return pedidos
 
 
