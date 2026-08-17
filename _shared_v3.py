@@ -832,7 +832,7 @@ def criar_contato_bling(name, email, document, rua, numero, complemento,
         return cid
 
     # Tentativa 2: se erro de cidade, corrige via CEP e tenta de novo
-    _CIDADE_ERR = '"element":"cidade"'
+    _CIDADE_ERR = '"element":"cidade'   # matches "cidade", "cidadeCobranca", "cidadeEntrega"
     if resp is not None and resp.status_code == 400 and _CIDADE_ERR in resp.text:
         uf_cep     = buscar_uf_por_cep(cep)
         cidade_cep = buscar_cidade_por_cep(cep)
