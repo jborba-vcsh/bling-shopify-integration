@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 Shopify E-commerce → Bling (v3)
 Integra pedidos da loja online (non-store, non-delivery, non-migracao_vnda, paid, não cancelados).
@@ -418,11 +418,19 @@ def preparar_payload(row: dict, mapping: pd.DataFrame, data_prevista: str) -> di
                         dt.datetime.now(SAO_PAULO_TZ).strftime('%Y-%m-%d'))
     data_saida_str  = dt.datetime.now(SAO_PAULO_TZ).strftime('%Y-%m-%d')
 
-    # dataPrevista: usa frete_data_para_entrega do metafield se disponível
-    _data_prev_meta = (mf.get('frete_data_para_entrega', '') or '').replace('\u2060', '').replace('\n', '').strip()
-    if _data_prev_meta and len(_data_prev_meta) >= 10:
-        _data_prev_meta = _data_prev_meta[:10]  # garante só YYYY-MM-DD
-    data_prev_final = _data_prev_meta or data_prevista
+    # dataPrevista: prioridade data_estimada_entrega > frete_data_para_entrega > +10 dias corridos
+    def _limpar_data(v) -> str:
+        s = (v or '').replace('\u2060', '').replace('\n', '').strip()
+        return s[:10] if len(s) >= 10 and s[:4].isdigit() else ''
+
+    _data_estimada  = _limpar_data(mf.get('data_estimada_entrega'))
+    _data_frete     = _limpar_data(mf.get('frete_data_para_entrega'))
+    _data_fallback  = (dt.date.today() + dt.timedelta(days=10)).strftime('%Y-%m-%d')
+    data_prev_final = _data_estimada or _data_frete or _data_fallback
+    _fonte = ('data_estimada_entrega' if _data_estimada
+              else 'frete_data_para_entrega' if _data_frete
+              else '+10d fallback')
+    print(f"   \U0001f4c5 dataPrevista: {data_prev_final} ({_fonte})")
 
     payload = {
         "numeroLoja":   row['numero_loja'],
