@@ -325,7 +325,7 @@ $cpArgs = @(
     "--parallelism", "1",
     "--command", "python",
     "--args", "contas_pagar.py",
-    "--set-env-vars", "GCP_PROJECT_ID=$PROJECT_ID,BLING_DATASET=$DATASET,GCP_BLING_SECRET=$BLING_SECRET,PYTHONUTF8=1",
+    "--set-env-vars", "GCP_PROJECT_ID=$PROJECT_ID,BLING_DATASET=$DATASET,GCP_BLING_SECRET=$BLING_SECRET,PYTHONUTF8=1,CP_REFRESH_POR_EXECUCAO=900",
     "--set-secrets", "DISCORD_WEBHOOK_URL=${DISCORD_SECRET}:latest",
     "--project", $PROJECT_ID
 )

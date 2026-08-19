@@ -37,8 +37,21 @@ REQUEST_TIMEOUT = (10, 30)
 # Máximo de tentativas para erros de API (429, 403, conexão) — evita loops infinitos no Cloud Run
 MAX_TENTATIVAS_ERRO = 5
 
-# Período de extração — últimos 12 meses (filtro por dataEmissao)
-DIAS_EXTRACAO = 365
+# Período de extração — últimos 3 meses (filtro por dataEmissao).
+# Contas com emissão anterior à janela não são lidas nem apagadas: ficam
+# congeladas na fatos com o último valor extraído.
+DIAS_EXTRACAO = 90
+
+# Coluna de controle: quando o detalhe daquela conta foi conferido pela última vez
+COLUNA_CONTROLE = 'detalheAtualizadoEm'
+
+# Quantas contas "inalteradas" são reconferidas no 2o nível por execução.
+# A listagem não devolve competencia/historico/categoria/portador, então mudanças
+# nesses campos são invisíveis na comparação e a linha antiga seria reescrita para
+# sempre. Reconferindo as N mais antigas a cada execução, toda a janela se
+# auto-corrige em poucos ciclos (~2.6k contas / 900 = 3 execuções ~ 1 semana, já
+# que o job roda Dom/Ter/Qui). Subir para 2600 faz refresh total toda execução.
+REFRESH_POR_EXECUCAO = int(os.getenv('CP_REFRESH_POR_EXECUCAO', '900'))
 
 
 def criar_session():
@@ -148,7 +161,7 @@ REFRESH_TOKEN = tokens["refresh_token"]
 
 
 # ============================================================
-#  1o NÍVEL — Lista resumida de TODAS as contas (3 anos)
+#  1o NÍVEL — Lista resumida de TODAS as contas da janela
 #  Busca por dataEmissao E por dataVencimento para capturar
 #  contas com competência/vencimento alterados após a emissão.
 # ============================================================
@@ -157,7 +170,11 @@ def _gerar_periodos(total_dias):
     """Gera intervalos de no máximo 365 dias cobrindo os últimos N dias."""
     max_intervalo = 365  # Bling V3 limita filtro de data a 366 dias
     periodos = []
-    cursor = dt.date.today() - dt.timedelta(days=1)
+    # A janela precisa terminar HOJE, alinhada ao DELETE de substituir_fatos
+    # (dataEmissao >= hoje - N). Terminando ontem, as contas emitidas em hoje-N-1
+    # eram buscadas e inseridas sem estarem no alcance do DELETE — e duplicavam a
+    # cada execução.
+    cursor = dt.date.today()
     dias_cobertos = 0
     while dias_cobertos < total_dias:
         fim = cursor - dt.timedelta(days=dias_cobertos)
@@ -218,8 +235,9 @@ def _extrair_por_filtro_data(filtro_tipo, periodos, situacoes, limite=100):
                     if tentativas_erro >= MAX_TENTATIVAS_ERRO:
                         logger.error(f"Máximo de tentativas ({MAX_TENTATIVAS_ERRO}) atingido (429). Pulando período.")
                         break
-                    logger.warning(f"429 - Tentativa {tentativas_erro}/{MAX_TENTATIVAS_ERRO}. Aguardando {retry_delay}s...")
-                    t.sleep(retry_delay)
+                    espera = min(retry_delay * (2 ** (tentativas_erro - 1)), 60)
+                    logger.warning(f"429 - Tentativa {tentativas_erro}/{MAX_TENTATIVAS_ERRO}. Aguardando {espera}s...")
+                    t.sleep(espera)
                     continue
 
                 if r.status_code == 401:
@@ -314,8 +332,11 @@ def extrair_detalhes(ids):
 
                 if r.status_code == 429:
                     tentativas += 1
-                    logger.warning(f"429 ID {id} ({tentativas}/{max_retries}). Aguardando {retry_delay}s...")
-                    t.sleep(retry_delay)
+                    # Exponencial: o Bling limita por segundo e uma espera fixa de 3s
+                    # não sai do limite depois que ele já acumulou penalidade
+                    espera = min(retry_delay * (2 ** (tentativas - 1)), 60)
+                    logger.warning(f"429 ID {id} ({tentativas}/{max_retries}). Aguardando {espera}s...")
+                    t.sleep(espera)
                     continue
 
                 if r.status_code == 403:
@@ -373,7 +394,8 @@ def carregar_fatos_periodo(total_dias):
         CAST(id AS STRING) AS id,
         CAST(situacao AS STRING) AS situacao,
         CAST(valor AS FLOAT64) AS valor,
-        LEFT(CAST(vencimento AS STRING), 10) AS vencimento
+        LEFT(CAST(vencimento AS STRING), 10) AS vencimento,
+        {COLUNA_CONTROLE}
     FROM
         `{PROJECT_ID}.{BLING_DATASET}.fatos_contasPagar`
     WHERE
@@ -403,7 +425,7 @@ def identificar_mudancas(df_api, df_fatos):
     api['valor'] = pd.to_numeric(api['valor'], errors='coerce')
     api['vencimento'] = api['vencimento'].astype(str).str[:10]
 
-    fatos = df_fatos.copy()
+    fatos = df_fatos[campos_chave].copy()
     fatos['id'] = fatos['id'].astype(str)
     fatos['situacao'] = fatos['situacao'].astype(str)
     fatos['valor'] = pd.to_numeric(fatos['valor'], errors='coerce')
@@ -431,6 +453,47 @@ def identificar_mudancas(df_api, df_fatos):
 
     logger.info(f"Comparação: {len(ids_novos)} novos | {len(ids_alterados)} alterados | {len(ids_inalterados)} inalterados | {len(ids_desaparecidos)} desaparecidos")
     return list(ids_novos), list(ids_alterados), list(ids_desaparecidos), list(ids_inalterados)
+
+
+def selecionar_fatia_refresh(ids_inalterados, df_fatos, limite=None):
+    """Escolhe quais contas "inalteradas" serão reconferidas no 2o nível.
+
+    O 1o nível só devolve id/situacao/valor/vencimento. Competencia, historico,
+    categoria e portador mudam no Bling sem alterar nenhum desses campos, então a
+    comparação nunca acusa diferença e a linha antiga é reescrita indefinidamente.
+
+    A fatia é a das contas conferidas há mais tempo (nunca conferidas primeiro) —
+    e não um sorteio por dia do calendário: o job roda Dom/Ter/Qui, e um slot do
+    tipo `dia % N` cairia sempre nos mesmos restos, deixando o resto do universo
+    eternamente de fora.
+    """
+
+    limite = REFRESH_POR_EXECUCAO if limite is None else limite
+
+    if not ids_inalterados or limite <= 0:
+        return []
+
+    candidatos = df_fatos[df_fatos['id'].astype(str).isin(set(ids_inalterados))]
+
+    if COLUNA_CONTROLE in candidatos.columns:
+        candidatos = candidatos.sort_values(COLUNA_CONTROLE, na_position='first')
+    else:
+        logger.warning(f"Coluna {COLUNA_CONTROLE} ausente — refresh rotativo sem ordem de antiguidade")
+
+    ids = candidatos['id'].astype(str).drop_duplicates().tolist()[:limite]
+    logger.info(f"Refresh rotativo: {len(ids)} de {len(ids_inalterados)} contas inalteradas serão reconferidas")
+    return ids
+
+
+def garantir_coluna_controle():
+    """Cria a coluna de controle na fatos se ainda não existir (idempotente)."""
+
+    bq = bigquery.Client(project=PROJECT_ID)
+    sql = f"""
+    ALTER TABLE `{PROJECT_ID}.{BLING_DATASET}.fatos_contasPagar`
+    ADD COLUMN IF NOT EXISTS {COLUNA_CONTROLE} TIMESTAMP
+    """
+    bq.query(sql).result()
 
 
 # ============================================================
@@ -472,6 +535,7 @@ def processar_detalhes(detalhes_raw):
             df[col] = df[col].astype(dtype)
 
     df = df.drop_duplicates(subset='id', keep='last')
+    df[COLUNA_CONTROLE] = pd.Timestamp.now(tz='UTC')
     return df
 
 
@@ -570,6 +634,7 @@ def main(request):
             return "Nenhum dado"
 
         # 2. Carregar fatos atual do BQ para comparação incremental
+        garantir_coluna_controle()
         try:
             df_fatos = carregar_fatos_periodo(DIAS_EXTRACAO)
         except Exception as e:
@@ -583,8 +648,17 @@ def main(request):
             logger.info(f"Sem dados no BQ — buscando 2o nível para todos os {len(ids_para_detalhar)} IDs")
         else:
             ids_novos, ids_alterados, ids_desaparecidos, ids_inalterados = identificar_mudancas(df_api, df_fatos)
-            ids_para_detalhar = ids_novos + ids_alterados
-            logger.info(f"Buscando 2o nível para {len(ids_para_detalhar)} IDs ({len(ids_novos)} novos + {len(ids_alterados)} alterados)")
+
+            # Parte dos "inalterados" é reconferida mesmo assim — o 1o nível não
+            # enxerga competencia, historico, categoria nem portador
+            ids_refresh = selecionar_fatia_refresh(ids_inalterados, df_fatos)
+            em_refresh = set(ids_refresh)
+            ids_inalterados = [i for i in ids_inalterados if i not in em_refresh]
+
+            ids_para_detalhar = ids_novos + ids_alterados + ids_refresh
+            logger.info(
+                f"Buscando 2o nível para {len(ids_para_detalhar)} IDs "
+                f"({len(ids_novos)} novos + {len(ids_alterados)} alterados + {len(ids_refresh)} refresh rotativo)")
 
         # 4. Buscar 2o nível apenas para novos e alterados
         if ids_para_detalhar:
