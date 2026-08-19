@@ -39,3 +39,7 @@ _shopify_vs51742.py
 
 # CSV de dados internos
 novos_precos_bling.csv
+
+# Artefatos do backfill de contas a pagar
+_backfill_cp_checkpoint.jsonl
+_backfill_cp_divergencias.csv
