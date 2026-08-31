@@ -411,7 +411,12 @@ def preparar_payload(row: dict, mapping: pd.DataFrame, data_prevista: str) -> di
     transportadora_id, carrier_servico = _carrier_contato_id(row['shipping_lines'], mf)
 
     # — Desconto —
-    desconto = row.get('total_discount', 0)
+    # Usa apenas o desconto sobre itens (exclui desconto de frete).
+    # currentTotalDiscountsSet inclui frete grátis, o que quebra a fórmula do Bling:
+    #   sum(itens) - desconto + frete = parcelas
+    # Solução: desconto = sum(itens_mapeados) - currentSubtotalPriceSet
+    soma_itens_bruto = sum(i.get('valor', 0) * i.get('quantidade', 0) for i in items)
+    desconto = max(0.0, round(soma_itens_bruto - row['subtotal'], 2))
 
     data_pedido_str = (row['created_at'].tz_convert(SAO_PAULO_TZ).strftime('%Y-%m-%d')
                         if pd.notna(row['created_at']) else
