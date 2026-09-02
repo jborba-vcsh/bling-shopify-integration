@@ -1048,6 +1048,15 @@ def processar_pedido(row: dict, mapping: pd.DataFrame, data_prevista: str,
         t.sleep(BLING_REQUEST_DELAY)
         return 'ja_no_bling'
 
+    # ─── CAMADA 2b: re-check BQ em tempo real (guarda contra execução concorrente) ─
+    # integrados_set é local por instância; duas instâncias simultâneas podem ambas
+    # passar pelas camadas 1 e 2. Uma query BQ direta aqui fecha essa janela.
+    if check_bq_integrado(numero_loja, loja_id):
+        print(f"   ✅ Já integrado (BQ real-time) → pulando")
+        if integrados_set is not None:
+            integrados_set.add(numero_loja)
+        return 'ja_integrado_bq'
+
     # ─── CAMADA 3: Preparar payload e criar no Bling ────────────────────────
     try:
         payload = fn_preparar_payload(row, mapping, data_prevista)
