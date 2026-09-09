@@ -32,7 +32,7 @@ from _shared_v3 import (
     get_bling_token, set_bling_token, get_shopify_credentials, init_discord,
     carregar_integrados_bq, check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos,
     check_bling_narrow, create_pedido_bling,
-    extrair_info_cliente, normalizar_telefone, normalizar_cidade, limpar_documento, validar_cpf_cnpj,
+    extrair_info_cliente, normalizar_telefone, normalizar_cidade, normalizar_uf, limpar_documento, validar_cpf_cnpj,
     carregar_mapping_produtos, transform_and_validate_items,
     pegar_descontos, calcular_data_prevista,
     montar_parcelas, montar_transporte_simples,
@@ -301,7 +301,7 @@ def _linha_para_row(node: dict, custom_attrs: dict, mf: dict) -> dict:
     complemento = custom_attrs.get('pos_aditional_info_extra_complemento', '') or shipping_addr.get('address2', '')
     bairro      = custom_attrs.get('pos_aditional_info_extra_bairro', '') or ''
     cidade      = custom_attrs.get('pos_aditional_info_extra_cidade', '') or shipping_addr.get('city', '')
-    uf          = custom_attrs.get('pos_aditional_info_extra_estado', '') or shipping_addr.get('province', '')
+    uf          = normalizar_uf(custom_attrs.get('pos_aditional_info_extra_estado', '') or shipping_addr.get('province', ''))
     cep_raw     = custom_attrs.get('pos_aditional_info_extra_cep', '')    or shipping_addr.get('zip', '')
 
     # Pagamento

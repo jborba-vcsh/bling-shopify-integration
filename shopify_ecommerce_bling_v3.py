@@ -38,7 +38,7 @@ from _shared_v3 import (
     # bling
     check_bling_narrow, create_pedido_bling,
     # contatos
-    extrair_info_cliente, normalizar_telefone, normalizar_cidade, limpar_documento, validar_cpf_cnpj,
+    extrair_info_cliente, normalizar_telefone, normalizar_cidade, normalizar_uf, limpar_documento, validar_cpf_cnpj,
     # itens
     carregar_mapping_produtos, transform_and_validate_items,
     # utils
@@ -331,7 +331,7 @@ def _linha_para_row(node: dict, mf: dict) -> dict:
     complemento   = mf.get('endereco_complemento', '') or endereco.get('address2', '')
     bairro        = mf.get('endereco_bairro', '') or ''
     cidade        = mf.get('endereco_cidade', '') or endereco.get('city', '')
-    uf            = mf.get('endereco_uf', '') or endereco.get('province', '')
+    uf            = normalizar_uf(mf.get('endereco_uf', '') or endereco.get('province', ''))
     cep_raw       = mf.get('endereco_codigo_postal', '') or endereco.get('zip', '')
 
     telefone = normalizar_telefone(endereco.get('phone', ''))

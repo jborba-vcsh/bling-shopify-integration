@@ -198,7 +198,13 @@ def validar_cpf_cnpj(documento) -> bool:
 def normalizar_telefone(telefone) -> Optional[str]:
     if not telefone:
         return None
-    digitos = ''.join(filter(str.isdigit, str(telefone)))
+    raw = str(telefone).strip()
+    # Descarta números com código de país estrangeiro (ex: +33, +1, +44...)
+    # Aceita apenas +55 (Brasil) ou números sem código de país explícito.
+    if raw.startswith('+') and not raw.startswith('+55'):
+        print(f"   ⚠️  Telefone estrangeiro descartado: {telefone}")
+        return None
+    digitos = ''.join(filter(str.isdigit, raw))
     if len(digitos) >= 13 and digitos.startswith('55'):
         digitos = digitos[2:]
     elif len(digitos) == 12:
@@ -256,6 +262,35 @@ def normalizar_cidade(cidade, cep=None) -> Optional[str]:
             print(f"   ℹ️  Cidade corrigida via CEP: '{limpa}' → '{corrigida}'")
             return corrigida
     return limpa
+
+
+_UF_NOME_PARA_SIGLA: dict = {
+    'acre': 'AC', 'alagoas': 'AL', 'amapa': 'AP', 'amazonas': 'AM',
+    'bahia': 'BA', 'ceara': 'CE', 'distrito federal': 'DF', 'espirito santo': 'ES',
+    'goias': 'GO', 'maranhao': 'MA', 'mato grosso do sul': 'MS', 'mato grosso': 'MT',
+    'minas gerais': 'MG', 'para': 'PA', 'paraiba': 'PB', 'parana': 'PR',
+    'pernambuco': 'PE', 'piaui': 'PI', 'rio de janeiro': 'RJ',
+    'rio grande do norte': 'RN', 'rio grande do sul': 'RS', 'rondonia': 'RO',
+    'roraima': 'RR', 'santa catarina': 'SC', 'sao paulo': 'SP', 'sergipe': 'SE',
+    'tocantins': 'TO',
+}
+
+def normalizar_uf(uf: str) -> str:
+    """Converte nome completo do estado para sigla de 2 letras.
+    Já em sigla → retorna uppercase. Desconhecido → retorna como veio."""
+    if not uf:
+        return ''
+    s = uf.strip()
+    if len(s) == 2:
+        return s.upper()
+    import unicodedata
+    s_norm = unicodedata.normalize('NFD', s.lower())
+    s_ascii = ''.join(c for c in s_norm if unicodedata.category(c) != 'Mn')
+    sigla = _UF_NOME_PARA_SIGLA.get(s_ascii)
+    if sigla:
+        return sigla
+    print(f"   ⚠️  UF desconhecida: '{uf}' — enviando como está")
+    return s
 
 
 def pegar_descontos(desconto: float) -> dict:
