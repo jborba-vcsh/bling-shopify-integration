@@ -530,6 +530,24 @@ def get_pedidos_falhos(script_origem: Optional[str] = None) -> list:
         return []
 
 
+def expirar_pedido_falho(falho_id: str, motivo: str = 'Expirado automaticamente') -> None:
+    """Marca um registro de pedidos_falhos como EXPIRADO para evitar retry futuro."""
+    bq = get_bq_client()
+    query = f"""
+    UPDATE {BQ_TABLE_FALHOS}
+    SET status = 'EXPIRADO', resolucao = @motivo
+    WHERE id = @falho_id
+    """
+    job_config = bigquery.QueryJobConfig(query_parameters=[
+        bigquery.ScalarQueryParameter("motivo",   "STRING", motivo),
+        bigquery.ScalarQueryParameter("falho_id", "STRING", falho_id),
+    ])
+    try:
+        bq.query(query, job_config=job_config).result()
+    except Exception as e:
+        print(f"⚠️  Erro ao expirar pedido_falho {falho_id}: {e}")
+
+
 # ============================================
 # BLING API — VERIFICAÇÃO POR PEDIDO (Narrow Search)
 # ============================================

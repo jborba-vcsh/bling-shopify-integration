@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 Shopify E-commerce → Bling (v3)
 Integra pedidos da loja online (non-store, non-delivery, non-migracao_vnda, paid, não cancelados).
@@ -34,7 +34,7 @@ from _shared_v3 import (
     # credenciais
     get_bling_token, set_bling_token, get_shopify_credentials, init_discord,
     # bq
-    carregar_integrados_bq, check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos,
+    carregar_integrados_bq, check_bq_integrado, register_integrado, register_falho, get_pedidos_falhos, expirar_pedido_falho,
     # bling
     check_bling_narrow, create_pedido_bling,
     # contatos
@@ -223,17 +223,22 @@ def _extrair_pagina_shopify(token: str, url: str, query_filter: str, label: str 
     return pedidos
 
 
+MAX_DIAS_ORDEM   = 90  # Pedidos com mais de 90 dias NÃO devem ser integrados automaticamente
+
+
 def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
     """
     Extrai pedidos da Shopify combinando duas consultas para cobrir pagamentos tardios:
       1. created_at nos últimos `dias` dias  (fluxo normal)
-      2. updated_at nos últimos `dias` dias  (pedidos mais antigos que só ficaram 'paid'
-         recentemente — ex: boleto, PIX tardio, pagamento manual confirmado depois)
+      2. updated_at nos últimos `dias` dias  E created_at nos últimos MAX_DIAS_ORDEM dias
+         (pedidos que ficaram 'paid' recentemente — ex: boleto, PIX tardio)
+         O filtro created_at impede que fulfilments em pedidos antigos os tragam de volta.
     A deduplicação por Shopify order ID garante que cada pedido seja processado uma vez.
     O check de duplicata no loop (camada 1 in-memory + camada 2 Bling) protege contra
     qualquer edge case de sobreposição.
     """
-    data_inicio = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=dias)).strftime('%Y-%m-%dT%H:%M:%S')
+    data_inicio   = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=dias)).strftime('%Y-%m-%dT%H:%M:%S')
+    data_max_ant  = (dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=MAX_DIAS_ORDEM)).strftime('%Y-%m-%dT%H:%M:%S')
 
     # Consulta 1: criados recentemente
     edges_criados = _extrair_pagina_shopify(
@@ -243,9 +248,11 @@ def extrair_pedidos_shopify(token: str, url: str, dias: int) -> list:
     )
 
     # Consulta 2: atualizados recentemente (captura pedidos que ficaram 'paid' depois da janela)
+    # Restringe a created_at >= MAX_DIAS_ORDEM para não capturar pedidos muito antigos
+    # cujo updated_at foi tocado por fulfilment externo (ex: fluxo de iglu/Luan)
     edges_atualizados = _extrair_pagina_shopify(
         token, url,
-        f'{SHOPIFY_FILTER} AND updated_at:>={data_inicio}',
+        f'{SHOPIFY_FILTER} AND updated_at:>={data_inicio} AND created_at:>={data_max_ant}',
         label='[updated_at]'
     )
 
@@ -578,10 +585,30 @@ def main(request):
                    if f.get('shopify_order_id') not in ids_no_lote
                    and f.get('shopify_order_id')]
         if antigos:
-            print(f"\n\u267b\ufe0f  Reprocessando {len(antigos)} falho(s) fora da janela...")
-            ids_retry = [f['shopify_order_id'] for f in antigos]
+            print(f"\n♻️  Reprocessando {len(antigos)} falho(s) fora da janela...")
+            ids_retry   = [f['shopify_order_id'] for f in antigos]
+            # Mapa shopify_order_id → id do registro em pedidos_falhos (para EXPIRAR se antigo)
+            id_map_falho = {f['shopify_order_id']: f['id'] for f in antigos}
+            data_limite_retry = dt.datetime.now(SAO_PAULO_TZ) - dt.timedelta(days=MAX_DIAS_ORDEM)
             nodes_retry = buscar_nodes_shopify(ids_retry, shopify_token, shopify_url)
             for node in nodes_retry:
+                # Verifica antiguidade do pedido antes de integrar
+                created_str = node.get('createdAt', '')
+                if created_str:
+                    try:
+                        created_dt = pd.to_datetime(created_str, utc=True).tz_convert(SAO_PAULO_TZ)
+                        if created_dt < data_limite_retry:
+                            order_name = node.get('name', '?')
+                            print(f"   ⏭️  {order_name} criado em {created_dt.date()} "
+                                  f"(>{MAX_DIAS_ORDEM}d) — marcando como EXPIRADO e pulando")
+                            sid = node.get('id', '')
+                            falho_id = id_map_falho.get(sid)
+                            if falho_id:
+                                expirar_pedido_falho(falho_id, f'Pedido com mais de {MAX_DIAS_ORDEM} dias — não integrar')
+                            contadores['expirado_muito_antigo'] = contadores.get('expirado_muito_antigo', 0) + 1
+                            continue
+                    except Exception:
+                        pass
                 mf  = _parse_metafields(node.get('metafields', {}).get('edges', []))
                 row = _linha_para_row(node, mf)
                 resultado = processar_pedido(row, mapping, data_prevista, SCRIPT_ORIGEM, preparar_payload,
