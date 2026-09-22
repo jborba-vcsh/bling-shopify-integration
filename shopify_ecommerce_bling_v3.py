@@ -103,7 +103,8 @@ query RetryNodes($ids: [ID!]!) {
           node {
             quantity
             sku
-            variant { sku }
+            variantTitle
+            variant { id sku }
             originalUnitPriceSet { shopMoney { amount } }
           }
         }
@@ -169,7 +170,8 @@ query GetPedidos($cursor: String, $queryFilter: String!) {
             node {
               quantity
               sku
-              variant { sku }
+              variantTitle
+              variant { id sku }
               originalUnitPriceSet { shopMoney { amount } }
             }
           }
@@ -319,6 +321,37 @@ def _carrier_contato_id(shipping_lines: list, metafields: dict) -> tuple:
     return CORREIOS_PAC_CONTATO_ID, 'PAC CONTRATO AG'
 
 
+def _dedup_lineitems(items: list) -> list:
+    """Remove line items duplicados pelo mesmo variant_id.
+
+    Durante migrações de SKU no Shopify, um mesmo variant pode aparecer duas vezes
+    na ordem — uma com o SKU antigo (sem sufixo de tamanho) e outra com o SKU novo.
+    Mantemos apenas um registro por variant_id, preferindo o que tiver SKU com sufixo
+    de tamanho (ex: 'QC5010006-35' > 'QC5010006').
+    Line items sem variant_id (ex: variant deletada) passam sem deduplicar.
+    """
+    seen: dict = {}
+    sem_id: list = []
+    for item in items:
+        vid = item.get('variant_id')
+        if not vid:
+            sem_id.append(item)
+            continue
+        if vid not in seen:
+            seen[vid] = item
+        else:
+            # Prefere o SKU que tem sufixo de tamanho (mais específico)
+            existing_sku = seen[vid].get('sku') or ''
+            new_sku      = item.get('sku') or ''
+            if re.search(r'-\d{2}$', new_sku) and not re.search(r'-\d{2}$', existing_sku):
+                seen[vid] = item
+    dedup = list(seen.values()) + sem_id
+    removed = len(items) - len(dedup)
+    if removed:
+        print(f"   ℹ️  {removed} line item(s) duplicado(s) removido(s) (mesmo variant_id)")
+    return dedup
+
+
 def _linha_para_row(node: dict, mf: dict) -> dict:
     """Converte um node GraphQL do pedido para dict normalizado."""
     endereco = node.get('shippingAddress') or {}
@@ -358,17 +391,17 @@ def _linha_para_row(node: dict, mf: dict) -> dict:
         'payment_method':      mf.get('pagamento_forma_pagamento', '') or '',
         'payment_installments':mf.get('pagamento_parcelas', '') or '1',
         'shipping_lines':      shipping_lines,
-        'line_items':          [
+        'line_items':          _dedup_lineitems([
             {
-                # sku: usa o do line item; se nulo, fallback para variant.sku
-                # (ocorre quando SKU foi cadastrado na variante após a venda)
-                'sku':                (e['node'].get('sku')
-                                       or (e['node'].get('variant') or {}).get('sku')),
+                'sku':                e['node'].get('sku') or (e['node'].get('variant') or {}).get('sku'),
+                'variant_sku':        (e['node'].get('variant') or {}).get('sku'),
+                'variant_id':         (e['node'].get('variant') or {}).get('id'),
+                'variant_title':      e['node'].get('variantTitle') or '',
                 'quantity':           e['node'].get('quantity'),
                 'original_unit_price':float(e['node'].get('originalUnitPriceSet', {}).get('shopMoney', {}).get('amount', 0) or 0),
             }
             for e in (node.get('lineItems') or {}).get('edges', [])
-        ],
+        ]),
         'metafields': mf,
         'shipping_price': float(
             (shipping_lines[0]['node'].get('originalPriceSet', {}).get('shopMoney', {}).get('amount', 0)

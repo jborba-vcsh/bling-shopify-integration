@@ -992,22 +992,57 @@ def carregar_mapping_produtos() -> pd.DataFrame:
 
 
 def transform_item(item_dict: dict, mapping: pd.DataFrame) -> Optional[dict]:
-    sku = item_dict.get('sku')
-    qty = item_dict.get('quantity')
-    if not sku or not qty:
+    """Mapeia um line item Shopify para o formato Bling.
+
+    Estratégia de SKU (em ordem):
+    1. sku do line item (frozen no momento da venda)
+    2. variant_sku (SKU atual da variante no Shopify) — cobre SKUs atualizados após a venda
+    3. sku-base + tamanho extraído de variant_title — cobre SKUs migrados sem sufixo de tamanho
+       Ex: sku='Q4390013', variant_title='Avocado / 36' → tenta 'Q4390013-36'
+    """
+    sku           = item_dict.get('sku')
+    variant_sku   = item_dict.get('variant_sku')
+    variant_title = item_dict.get('variant_title') or ''
+    qty           = item_dict.get('quantity')
+
+    if not qty:
         return None
-    match = mapping[mapping['product_sku'] == sku]
-    if match.empty:
-        print(f"   ⚠️  SKU não mapeado: {sku}")
-        return None
-    return {
-        "codigo":    sku,
-        "unidade":   "UN",
-        "quantidade": qty,
-        "valor":     item_dict.get('original_unit_price'),
-        "descricao": match['product_title'].values[0],
-        "produto":   {"id": str(match['bling_product_id'].values[0])},
-    }
+
+    def _build(sku_usar, match_row):
+        return {
+            "codigo":     sku_usar,
+            "unidade":    "UN",
+            "quantidade": qty,
+            "valor":      item_dict.get('original_unit_price'),
+            "descricao":  match_row['product_title'].values[0],
+            "produto":    {"id": str(match_row['bling_product_id'].values[0])},
+        }
+
+    # 1. SKU do line item
+    if sku:
+        m = mapping[mapping['product_sku'] == sku]
+        if not m.empty:
+            return _build(sku, m)
+
+    # 2. SKU atual da variante
+    if variant_sku and variant_sku != sku:
+        m = mapping[mapping['product_sku'] == variant_sku]
+        if not m.empty:
+            print(f"   ℹ️  SKU {sku!r} → fallback variant_sku {variant_sku!r}")
+            return _build(variant_sku, m)
+
+    # 3. sku-base + tamanho de variant_title (ex: 'Q4390013' + 'Avocado / 36' → 'Q4390013-36')
+    if sku and not re.search(r'-\d{2}$', sku) and variant_title:
+        size_match = re.search(r'\b(\d{2})\s*(?:/|$)', variant_title)
+        if size_match:
+            sku_com_tam = f"{sku}-{size_match.group(1)}"
+            m = mapping[mapping['product_sku'] == sku_com_tam]
+            if not m.empty:
+                print(f"   ℹ️  SKU {sku!r} → fallback com tamanho {sku_com_tam!r} (title: {variant_title!r})")
+                return _build(sku_com_tam, m)
+
+    print(f"   ⚠️  SKU não mapeado: {sku!r} (variant_sku={variant_sku!r}, variant_title={variant_title!r})")
+    return None
 
 
 def transform_and_validate_items(items_list: list, mapping: pd.DataFrame) -> Optional[list]:
